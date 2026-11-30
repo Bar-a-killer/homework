@@ -1,4 +1,4 @@
-wap 檔
+# Vim swap 檔
 [._]*.s[a-v][a-z]
 !*.svg
 [._]*.sw[a-p]
@@ -77,3 +77,28 @@ desktop.ini
 
 # ===== 競程測資 =====
 in
+
+# 個別編譯的作業執行檔
+/colledge/helloworld
+/colledge/CPS/mock2/E
+/colledge/algorithm/3-3
+/colledge/algorithm/4-1
+/colledge/Program_design2/HW6_01372149_江其恩
+/colledge/Program_design2/HW7_01372149_江其恩
+
+# 對拍腳本每次執行時產生的程式與測試結果
+/colledge/CPS/mock2/bf
+/colledge/CPS/mock2/std
+/colledge/CPS/mock2/in.txt
+/colledge/CPS/mock2/out1.txt
+/colledge/CPS/mock2/out2.txt
+/colledge/CPS/seg_tree/brute
+/colledge/CPS/seg_tree/your
+/colledge/CPS/seg_tree/inp.txt
+/colledge/CPS/seg_tree2/brute
+/colledge/CPS/seg_tree2/gen
+/colledge/CPS/seg_tree2/sol
+/colledge/CPS/seg_tree2/input.txt
+/colledge/algorithm/brute
+/colledge/algorithm/sol
+/colledge/algorithm/input.txt
