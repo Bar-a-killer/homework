@@ -83,6 +83,25 @@ float   center[3]={25.0,3.0,25.0};
  */
 int     style=0;
 float   fovy=90.0, ortho_r=30.0;
+//light
+float   lt_pos[]={20.0, 20.0, 5.0, 1.0};
+float   lt_diffuse[]={0.9, 0.9, 0.9, 1.0};
+float   lt_specular[]={0.9, 0.9, 0.9, 1.0};
+float   global_ambient[]={0.2, 0.2, 0.2, 1.0};
+
+static const float normals[6][3] = {
+    { 0,  0, -1},
+    { 0, -1,  0},
+    { 1,  0,  0},
+    { 0,  0,  1},
+    { 0,  1,  0},
+    {-1,  0,  0}
+};
+
+float  mat_ambient[] = {0.1, 0.3, 0.1, 1.0};
+float  mat_diffuse[] = {0.1, 0.9, 0.1, 1.0};
+float  mat_specular[] = {0.4, 0.4, 0.4, 1.0};
+float  mat_shininess = 64.0;
 
 void make_node(int id  ,const char *name,
                float jx,float jy,float jz,
@@ -257,7 +276,13 @@ void build_things() {
     set_dof(R_KNEE,    0,   0.0,140.0,0.0);
     set_dof(R_FOOT,    0, -60.0, 60.0,0.0);
 }
-
+void setup_light() {
+    glEnable(GL_LIGHT0);
+    glLightfv(GL_LIGHT0, GL_POSITION, lt_pos);
+    glLightfv(GL_LIGHT0, GL_DIFFUSE, lt_diffuse);
+    glLightfv(GL_LIGHT0, GL_SPECULAR, lt_specular);
+    glLightModelfv(GL_LIGHT_MODEL_AMBIENT, global_ambient);
+}
 void  myinit() {
     glClearColor(0.0,0.0,0.0,1.0);
     glClear(GL_COLOR_BUFFER_BIT| GL_DEPTH_BUFFER_BIT);
@@ -273,6 +298,10 @@ void  myinit() {
         gluQuadricDrawStyle(cylind,GLU_FILL);
         gluQuadricNormals(cylind,GLU_SMOOTH);
     }
+    glEnable(GL_LIGHTING);
+    glEnable(GL_NORMALIZE);
+	glShadeModel(GL_SMOOTH);
+    setup_light();
 }
 
 void draw_shape(Node *n) {
@@ -283,7 +312,15 @@ void draw_shape(Node *n) {
     static const int    face[][4] = {{0,3,2,1},{0,1,5,4},{1,2,6,5},
                                      {4,5,6,7},{2,3,7,6},{0,4,7,3}};
     static const float  shade[6] = {0.6,0.8,0.7,1.0,0.9,0.7};
-
+    float material[] = {
+        n->color[0],
+        n->color[1],
+        n->color[2],
+        1.0
+    };
+    glMaterialfv(GL_FRONT, GL_AMBIENT_AND_DIFFUSE, material);
+    glMaterialfv(GL_FRONT, GL_SPECULAR, mat_specular);
+    glMaterialf(GL_FRONT, GL_SHININESS, mat_shininess);
     glPushMatrix();
     glTranslatef(n->shape_off[0],n->shape_off[1],
                  n->shape_off[2]);
@@ -291,7 +328,8 @@ void draw_shape(Node *n) {
         glScalef(n->size[0],n->size[1],n->size[2]);
         for(int i=0;i<6;i++) {
             glColor3f(n->color[0]*shade[i],n->color[1]*shade[i]
-                    ,n->color[2]*shade[i]);
+                ,n->color[2]*shade[i]);
+            glNormal3fv(normals[i]);
             glBegin(GL_POLYGON);
                 glVertex3fv(points[face[i][0]]);
                 glVertex3fv(points[face[i][1]]);
