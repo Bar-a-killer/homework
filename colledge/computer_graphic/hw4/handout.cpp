@@ -24,6 +24,61 @@ struct DOF {
     int    enabled;
     float  cur,min,max;
 };
+enum MaterialType {
+    MAT_METAL,
+    MAT_PLASTIC,
+    MAT_DIFFUSE,
+    MAT_EMISSION
+};
+enum LightType {
+    LIGHT_DIRECTIONAL,
+    LIGHT_POINT,
+    LIGHT_SPOT
+};
+const float colors[][3] = {
+    {1.0f, 1.0f, 1.0f},  // White
+    {1.0f, 0.0f, 0.0f},  // Red
+    {0.0f, 1.0f, 0.0f},  // Green
+    {0.0f, 0.0f, 1.0f},  // Blue
+    {1.0f, 1.0f, 0.0f}   // Yellow
+};
+struct Light {
+    GLenum id;
+    LightType type;
+
+    bool enabled = true;
+
+    float direction[3] = {0, -1, 0};
+
+    float ambient[4] = {0, 0, 0, 1};
+    float diffuse[4] = {1, 1, 1, 1};
+    float specular[4] = {1, 1, 1, 1};
+
+    float intensity = 1.0f;
+
+    float cutoff = 25.0f;
+    float exponent = 10.0f;
+
+    float constant = 1.0f;
+    float linear = 0.0f;
+    float quadratic = 0.0f;
+    void get_color(float color[4]) const {
+        for(int i=0;i<3;i++)
+            color[i] = enabled ? diffuse[i]*intensity : 0.0f;
+
+        color[3] = 1.0f;
+    }
+    int color_index = 0;
+    void next_color() {
+        color_index = (color_index + 1) % 5;
+
+        for(int i=0;i<3;i++) {
+            diffuse[i] = colors[color_index][i];
+            specular[i] = colors[color_index][i];
+        }
+    }
+};
+
 struct Node {
     const char   *name;
     float         joint_pos[3];
@@ -36,7 +91,10 @@ struct Node {
        CYLINDER: size[0]=radius, size[1]=length */
     float         color[3];
     std::vector<Node*>  child;
+    MaterialType material = MAT_PLASTIC;
+    Light *light = nullptr;
 };
+
 enum {
     WORLD,FLOOR,AXES,
     OBS_0,OBS_1,OBS_2,OBS_3,OBS_4,OBS_5,OBS_6,OBS_7,
@@ -51,8 +109,16 @@ enum {
     C_HAIR,C_HAIR_BACK,C_HAIR_LONG,
     C_L_SLEEVE,C_L_CUFF,C_R_SLEEVE,C_R_CUFF,
     C_L_SOCK,C_L_SHOE,C_R_SOCK,C_R_SHOE,
+    SUN,
+    POINT_LIGHT,
+    HEAD_LIGHT,
     N_PARTS
 };
+
+Light sun;
+Light point_light;
+Light head_light;
+
 Node  parts[N_PARTS];
 
 float  &self_ang = parts[ROBOT].rot[1].cur;
@@ -83,12 +149,13 @@ float   center[3]={25.0,3.0,25.0};
  */
 int     style=0;
 float   fovy=90.0, ortho_r=30.0;
-//light
-float   lt_pos[]={20.0, 20.0, 5.0, 1.0};
-float   lt_diffuse[]={0.9, 0.9, 0.9, 1.0};
-float   lt_specular[]={0.9, 0.9, 0.9, 1.0};
-float   global_ambient[]={0.2, 0.2, 0.2, 1.0};
 
+float   sun_angle = 45.0f;
+float   sun_radius = 25.0f;
+float   sun_power = 0.9f;
+bool    sun_auto = false;
+
+float global_ambient[] = {0.2f,0.2f,0.2f,1.0f};
 static const float normals[6][3] = {
     { 0,  0, -1},
     { 0, -1,  0},
@@ -98,17 +165,14 @@ static const float normals[6][3] = {
     {-1,  0,  0}
 };
 
-float  mat_ambient[] = {0.1, 0.3, 0.1, 1.0};
-float  mat_diffuse[] = {0.1, 0.9, 0.1, 1.0};
-float  mat_specular[] = {0.4, 0.4, 0.4, 1.0};
-float  mat_shininess = 64.0;
-
 void make_node(int id  ,const char *name,
                float jx,float jy,float jz,
                ShapeType shape,
                float ox,float oy,float oz,
                float sx,float sy,float sz,
-               float r ,float g ,float b ) {
+               float r ,float g ,float b ,
+               MaterialType material = MAT_PLASTIC,
+               Light *light = nullptr) {
     Node  *n = &parts[id];
 
     n->name = name;
@@ -125,6 +189,8 @@ void make_node(int id  ,const char *name,
     n->color[0] = r;
     n->color[1] = g;
     n->color[2] = b;
+    n->material = material;
+    n->light = light;
     for(int i=0;i<3;i++) {
         n->rot[i].enabled = 0;
     }
@@ -154,70 +220,151 @@ void set_angle(int id,int axis,float deg) {
     }
     d->cur = deg;
 }
+void setup_material(Node *n) {
+    float material[] = {
+        n->color[0],
+        n->color[1],
+        n->color[2],
+        1.0f
+    };
+
+    float metal_specular[] = {0.9f, 0.9f, 0.9f, 1.0f};
+    float plastic_specular[] = {0.4f, 0.4f, 0.4f, 1.0f};
+    float no_specular[] = {0.0f, 0.0f, 0.0f, 1.0f};
+    float black[] = {0.0f, 0.0f, 0.0f, 1.0f};
+
+    glMaterialfv(GL_FRONT, GL_EMISSION, black);
+    switch(n->material) {
+        case MAT_METAL:
+            glMaterialfv(GL_FRONT, GL_AMBIENT_AND_DIFFUSE, material);
+            glMaterialfv(GL_FRONT, GL_SPECULAR, metal_specular);
+            glMaterialf(GL_FRONT, GL_SHININESS, 32.0f);
+            break;
+
+        case MAT_PLASTIC:
+            glMaterialfv(GL_FRONT, GL_AMBIENT_AND_DIFFUSE, material);
+            glMaterialfv(GL_FRONT, GL_SPECULAR, plastic_specular);
+            glMaterialf(GL_FRONT, GL_SHININESS, 32.0f);
+            break;
+
+        case MAT_DIFFUSE:
+            glMaterialfv(GL_FRONT, GL_AMBIENT_AND_DIFFUSE, material);
+            glMaterialfv(GL_FRONT, GL_SPECULAR, no_specular);
+            glMaterialf(GL_FRONT, GL_SHININESS, 0.0f);
+            break;
+        case MAT_EMISSION:
+            if(n->light)
+                n->light->get_color(material);
+            glMaterialfv(GL_FRONT, GL_AMBIENT_AND_DIFFUSE, black);
+            glMaterialfv(GL_FRONT, GL_SPECULAR, black);
+            glMaterialfv(GL_FRONT, GL_EMISSION, material);
+            break;
+    }
+}
 void build_things() {
-    /*        id          name          joint_pos     shape           shape_off    size         color */
+        /*        id          name          joint_pos     shape           shape_off    size         color             material */
+
     make_node(WORLD,      "world",      0,0,0,        SHAPE_NONE,     0,0,0,       0,0,0,       0,0,0);
-    make_node(FLOOR,      "floor",      25,0,25,      SHAPE_BOX,      0,-0.05,0,   50,0.1,50,   0.28,0.3,0.33);
-    make_node(AXES,       "axes",       0,0,0,        SHAPE_SPHERE,   0,0,0,       1.0,0,0,     0.9,0.9,0.9);
-    make_node(AXIS_X,     "axis_x",     0,0,0,        SHAPE_CYLINDER, 0,3.0,0,     0.3,6.0,0,   0.95,0.95,0.0);
-    make_node(AXIS_Y,     "axis_y",     0,0,0,        SHAPE_CYLINDER, 0,3.0,0,     0.3,6.0,0,   0.95,0.0,0.95);
-    make_node(AXIS_Z,     "axis_z",     0,0,0,        SHAPE_CYLINDER, 0,3.0,0,     0.3,6.0,0,   0.0,0.95,0.95);
+    make_node(FLOOR,      "floor",      25,0,25,      SHAPE_BOX,      0,-0.05,0,   50,0.1,50,   0.28,0.3,0.33,    MAT_DIFFUSE);
+    make_node(AXES,       "axes",       0,0,0,        SHAPE_SPHERE,   0,0,0,       1.0,0,0,     0.9,0.9,0.9,      MAT_PLASTIC);
+    make_node(AXIS_X,     "axis_x",     0,0,0,        SHAPE_CYLINDER, 0,3.0,0,     0.3,6.0,0,   0.95,0.95,0.0,    MAT_PLASTIC);
+    make_node(AXIS_Y,     "axis_y",     0,0,0,        SHAPE_CYLINDER, 0,3.0,0,     0.3,6.0,0,   0.95,0.0,0.95,    MAT_PLASTIC);
+    make_node(AXIS_Z,     "axis_z",     0,0,0,        SHAPE_CYLINDER, 0,3.0,0,     0.3,6.0,0,   0.0,0.95,0.95,    MAT_PLASTIC);
     parts[AXIS_X].rot[2].cur = -90.0;
     parts[AXIS_Z].rot[0].cur = 90.0;
 
-    make_node(OBS_0,      "obs_box",    12,0,12,      SHAPE_BOX,      0,1.0,0,     4.0,2.0,4.0, 0.9,0.6,0.2);
-    make_node(OBS_1,      "obs_box",    36,0,14,      SHAPE_BOX,      0,0.75,0,    6.0,1.5,3.0, 0.2,0.8,0.8);
-    make_node(OBS_2,      "obs_box",    14,0,38,      SHAPE_BOX,      0,2.0,0,     3.0,4.0,3.0, 0.8,0.2,0.7);
-    make_node(OBS_3,      "obs_box",    38,0,38,      SHAPE_BOX,      0,1.25,0,    5.0,2.5,5.0, 0.7,0.8,0.2);
-    make_node(OBS_4,      "obs_sphere", 25,0,10,      SHAPE_SPHERE,   0,1.5,0,     1.5,0,0,     0.9,0.3,0.2);
-    make_node(OBS_5,      "obs_cylind", 10,0,25,      SHAPE_CYLINDER, 0,1.0,0,     1.5,2.0,0,   0.3,0.9,0.3);
-    make_node(OBS_6,      "obs_cylind", 40,0,25,      SHAPE_CYLINDER, 0,3.0,0,     1.0,6.0,0,   0.6,0.4,0.9);
-    make_node(OBS_7,      "obs_sphere", 25,0,42,      SHAPE_SPHERE,   0,2.0,0,     2.0,0,0,     0.2,0.6,0.9);
+    /* Obstacles */
+    make_node(OBS_0,      "obs_box",    12,0,12,      SHAPE_BOX,      0,1.0,0,     4.0,2.0,4.0, 0.9,0.6,0.2,      MAT_PLASTIC);
+    make_node(OBS_1,      "obs_box",    36,0,14,      SHAPE_BOX,      0,0.75,0,    6.0,1.5,3.0, 0.2,0.8,0.8,      MAT_PLASTIC);
+    make_node(OBS_2,      "obs_box",    14,0,38,      SHAPE_BOX,      0,2.0,0,     3.0,4.0,3.0, 0.8,0.2,0.7,      MAT_PLASTIC);
+    make_node(OBS_3,      "obs_box",    38,0,38,      SHAPE_BOX,      0,1.25,0,    5.0,2.5,5.0, 0.7,0.8,0.2,      MAT_PLASTIC);
+    make_node(OBS_4,      "obs_sphere", 25,0,10,      SHAPE_SPHERE,   0,1.5,0,     1.5,0,0,     0.9,0.3,0.2,      MAT_DIFFUSE);
+    make_node(OBS_5,      "obs_cylind", 10,0,25,      SHAPE_CYLINDER, 0,1.0,0,     1.5,2.0,0,   0.3,0.9,0.3,      MAT_METAL);
+    make_node(OBS_6,      "obs_cylind", 40,0,25,      SHAPE_CYLINDER, 0,3.0,0,     1.0,6.0,0,   0.6,0.4,0.9,      MAT_METAL);
+    make_node(OBS_7,      "obs_sphere", 25,0,42,      SHAPE_SPHERE,   0,2.0,0,     2.0,0,0,     0.2,0.6,0.9,      MAT_DIFFUSE);
 
-    make_node(BALL,       "ball",       30,Ball_R,30, SHAPE_SPHERE,   0,0,0,       Ball_R,0,0,  1.0,0.9,0.0);
+    make_node(BALL,       "ball",       30,Ball_R,30, SHAPE_SPHERE,   0,0,0,       Ball_R,0,0,  1.0,0.9,0.0,      MAT_PLASTIC);
     make_node(ROBOT,      "robot",      25,0,25,      SHAPE_NONE,     0,0,0,       0,0,0,       0,0,0);
 
+    /* Robot body */
     make_node(PELVIS,     "pelvis",     0,4.4,0,      SHAPE_NONE,     0,0,0,       0,0,0,       0,0,0);
-    make_node(TORSO,      "torso",      0,0,0,        SHAPE_BOX,      0,1.5,0,     2.3,2.9,1.1, 1.0,0.85,0.75);
-    make_node(NECK,       "neck",       0,3.0,0,      SHAPE_CYLINDER, 0,0.1,0,     0.3,0.2,0,   1.0,0.85,0.75);
-    make_node(HEAD,       "head",       0,0.2,0,      SHAPE_BOX,      0,0.6,0,     1.2,1.2,1.2, 1.0,0.85,0.75);
+    make_node(TORSO,      "torso",      0,0,0,        SHAPE_BOX,      0,1.5,0,     2.3,2.9,1.1, 1.0,0.85,0.75,    MAT_METAL);
+    make_node(NECK,       "neck",       0,3.0,0,      SHAPE_CYLINDER, 0,0.1,0,     0.3,0.2,0,   1.0,0.85,0.75,    MAT_METAL);
+    make_node(HEAD,       "head",       0,0.2,0,      SHAPE_BOX,      0,0.6,0,     1.2,1.2,1.2, 1.0,0.85,0.75,    MAT_METAL);
 
-    make_node(L_SHOULDER, "l_upperarm", 1.5,2.8,0,    SHAPE_BOX,      0,-0.9,0,    0.5,1.7,0.5, 1.0,0.85,0.75);
-    make_node(L_ELBOW,    "l_forearm",  0,-1.8,0,     SHAPE_BOX,      0,-0.8,0,    0.4,1.5,0.4, 1.0,0.85,0.75);
-    make_node(L_HAND,     "l_hand",     0,-1.6,0,     SHAPE_SPHERE,   0,-0.3,0,    0.35,0,0,    1.0,0.85,0.75);
+    /* Left arm */
+    make_node(L_SHOULDER, "l_upperarm", 1.5,2.8,0,    SHAPE_BOX,      0,-0.9,0,    0.5,1.7,0.5, 1.0,0.85,0.75,    MAT_METAL);
+    make_node(L_ELBOW,    "l_forearm",  0,-1.8,0,     SHAPE_BOX,      0,-0.8,0,    0.4,1.5,0.4, 1.0,0.85,0.75,    MAT_METAL);
+    make_node(L_HAND,     "l_hand",     0,-1.6,0,     SHAPE_SPHERE,   0,-0.3,0,    0.35,0,0,    1.0,0.85,0.75,    MAT_METAL);
 
-    make_node(R_SHOULDER, "r_upperarm", -1.5,2.8,0,   SHAPE_BOX,      0,-0.9,0,    0.5,1.7,0.5, 1.0,0.85,0.75);
-    make_node(R_ELBOW,    "r_forearm",  0,-1.8,0,     SHAPE_BOX,      0,-0.8,0,    0.4,1.5,0.4, 1.0,0.85,0.75);
-    make_node(R_HAND,     "r_hand",     0,-1.6,0,     SHAPE_SPHERE,   0,-0.3,0,    0.35,0,0,    1.0,0.85,0.75);
+    /* Right arm */
+    make_node(R_SHOULDER, "r_upperarm", -1.5,2.8,0,   SHAPE_BOX,      0,-0.9,0,    0.5,1.7,0.5, 1.0,0.85,0.75,    MAT_METAL);
+    make_node(R_ELBOW,    "r_forearm",  0,-1.8,0,     SHAPE_BOX,      0,-0.8,0,    0.4,1.5,0.4, 1.0,0.85,0.75,    MAT_METAL);
+    make_node(R_HAND,     "r_hand",     0,-1.6,0,     SHAPE_SPHERE,   0,-0.3,0,    0.35,0,0,    1.0,0.85,0.75,    MAT_METAL);
 
-    make_node(L_HIP,      "l_thigh",    0.6,0,0,      SHAPE_BOX,      0,-1.0,0,    0.8,2.0,0.8, 1.0,0.85,0.75);
-    make_node(L_KNEE,     "l_shin",     0,-2.0,0,     SHAPE_BOX,      0,-1.0,0,    0.65,2.0,0.65,1.0,0.85,0.75);
-    make_node(L_FOOT,     "l_foot",     0,-2.0,0,     SHAPE_BOX,      0,-0.2,0.25, 0.75,0.35,1.25,1.0,0.85,0.75);
+    /* Left leg */
+    make_node(L_HIP,      "l_thigh",    0.6,0,0,      SHAPE_BOX,      0,-1.0,0,    0.8,2.0,0.8, 1.0,0.85,0.75,    MAT_METAL);
+    make_node(L_KNEE,     "l_shin",     0,-2.0,0,     SHAPE_BOX,      0,-1.0,0,    0.65,2.0,0.65,1.0,0.85,0.75,   MAT_METAL);
+    make_node(L_FOOT,     "l_foot",     0,-2.0,0,     SHAPE_BOX,      0,-0.2,0.25, 0.75,0.35,1.25,1.0,0.85,0.75,  MAT_METAL);
 
-    make_node(R_HIP,      "r_thigh",    -0.6,0,0,     SHAPE_BOX,      0,-1.0,0,    0.8,2.0,0.8, 1.0,0.85,0.75);
-    make_node(R_KNEE,     "r_shin",     0,-2.0,0,     SHAPE_BOX,      0,-1.0,0,    0.65,2.0,0.65,1.0,0.85,0.75);
-    make_node(R_FOOT,     "r_foot",     0,-2.0,0,     SHAPE_BOX,      0,-0.2,0.25, 0.75,0.35,1.25,1.0,0.85,0.75);
+    /* Right leg */
+    make_node(R_HIP,      "r_thigh",    -0.6,0,0,     SHAPE_BOX,      0,-1.0,0,    0.8,2.0,0.8, 1.0,0.85,0.75,    MAT_METAL);
+    make_node(R_KNEE,     "r_shin",     0,-2.0,0,     SHAPE_BOX,      0,-1.0,0,    0.65,2.0,0.65,1.0,0.85,0.75,   MAT_METAL);
+    make_node(R_FOOT,     "r_foot",     0,-2.0,0,     SHAPE_BOX,      0,-0.2,0.25, 0.75,0.35,1.25,1.0,0.85,0.75,  MAT_METAL);
 
-    make_node(C_BLAZER,   "blazer",     0,0,0,        SHAPE_BOX,      0,1.5,0,     2.4,3.0,1.2, 0.52,0.46,0.43);
-    make_node(C_SHIRT,    "shirt",      0,0,0,        SHAPE_BOX,      0,2.4,0.61,  0.6,1.2,0.06,0.95,0.95,0.97);
-    make_node(C_RIBBON,   "ribbon",     0,0,0,        SHAPE_BOX,      0,2.75,0.66, 0.35,0.25,0.06,0.8,0.1,0.15);
-    make_node(C_SKIRT,    "skirt",      0,0,0,        SHAPE_BOX,      0,-0.5,0,    2.6,1.4,1.5, 0.25,0.35,0.62);
-    make_node(C_COLLAR,   "collar",     0,0,0,        SHAPE_BOX,      0,0.1,0,     0.65,0.2,0.65,0.95,0.95,0.97);
-    make_node(C_HAIR,     "hair",       0,0,0,        SHAPE_BOX,      0,1.0,-0.05, 1.3,0.6,1.35, 0.35,0.2,0.45);
-    make_node(C_HAIR_BACK,"hair_back",  0,0,0,        SHAPE_BOX,      0,0.55,-0.4, 1.3,1.1,0.5, 0.35,0.2,0.45);
-    make_node(C_HAIR_LONG,"hair_long",  0,0,0,        SHAPE_BOX,      0,1.65,-0.8, 1.4,3.1,0.4, 0.35,0.2,0.45);
-    make_node(C_L_SLEEVE, "l_sleeve",   0,0,0,        SHAPE_BOX,      0,-0.9,0,    0.6,1.8,0.6, 0.52,0.46,0.43);
-    make_node(C_L_CUFF,   "l_cuff",     0,0,0,        SHAPE_BOX,      0,-0.8,0,    0.5,1.6,0.5, 0.52,0.46,0.43);
-    make_node(C_R_SLEEVE, "r_sleeve",   0,0,0,        SHAPE_BOX,      0,-0.9,0,    0.6,1.8,0.6, 0.52,0.46,0.43);
-    make_node(C_R_CUFF,   "r_cuff",     0,0,0,        SHAPE_BOX,      0,-0.8,0,    0.5,1.6,0.5, 0.52,0.46,0.43);
-    make_node(C_L_SOCK,   "l_sock",     0,0,0,        SHAPE_BOX,      0,-1.6,0,    0.7,0.8,0.7, 0.95,0.95,0.97);
-    make_node(C_L_SHOE,   "l_shoe",     0,0,0,        SHAPE_BOX,      0,-0.2,0.25, 0.8,0.4,1.3, 0.3,0.2,0.15);
-    make_node(C_R_SOCK,   "r_sock",     0,0,0,        SHAPE_BOX,      0,-1.6,0,    0.7,0.8,0.7, 0.95,0.95,0.97);
-    make_node(C_R_SHOE,   "r_shoe",     0,0,0,        SHAPE_BOX,      0,-0.2,0.25, 0.8,0.4,1.3, 0.3,0.2,0.15);
+    /* Clothes */
+    make_node(C_BLAZER,   "blazer",     0,0,0,        SHAPE_BOX,      0,1.5,0,     2.4,3.0,1.2, 0.52,0.46,0.43,   MAT_METAL);
+    make_node(C_SHIRT,    "shirt",      0,0,0,        SHAPE_BOX,      0,2.4,0.61,  0.6,1.2,0.06,0.95,0.95,0.97,   MAT_DIFFUSE);
+    make_node(C_RIBBON,   "ribbon",     0,0,0,        SHAPE_BOX,      0,2.75,0.66, 0.35,0.25,0.06,0.8,0.1,0.15,   MAT_DIFFUSE);
+    make_node(C_SKIRT,    "skirt",      0,0,0,        SHAPE_BOX,      0,-0.5,0,    2.6,1.4,1.5, 0.25,0.35,0.62,   MAT_DIFFUSE);
+    make_node(C_COLLAR,   "collar",     0,0,0,        SHAPE_BOX,      0,0.1,0,     0.65,0.2,0.65,0.95,0.95,0.97,  MAT_DIFFUSE);
 
+    /* Hair */
+    make_node(C_HAIR,     "hair",       0,0,0,        SHAPE_BOX,      0,1.0,-0.05, 1.3,0.6,1.35,0.35,0.2,0.45,    MAT_DIFFUSE);
+    make_node(C_HAIR_BACK,"hair_back",  0,0,0,        SHAPE_BOX,      0,0.55,-0.4, 1.3,1.1,0.5, 0.35,0.2,0.45,    MAT_DIFFUSE);
+    make_node(C_HAIR_LONG,"hair_long",  0,0,0,        SHAPE_BOX,      0,1.65,-0.8, 1.4,3.1,0.4, 0.35,0.2,0.45,    MAT_DIFFUSE);
+
+    /* Sleeves */
+    make_node(C_L_SLEEVE, "l_sleeve",   0,0,0,        SHAPE_BOX,      0,-0.9,0,    0.6,1.8,0.6, 0.52,0.46,0.43,   MAT_METAL);
+    make_node(C_L_CUFF,   "l_cuff",     0,0,0,        SHAPE_BOX,      0,-0.8,0,    0.5,1.6,0.5, 0.52,0.46,0.43,   MAT_METAL);
+    make_node(C_R_SLEEVE, "r_sleeve",   0,0,0,        SHAPE_BOX,      0,-0.9,0,    0.6,1.8,0.6, 0.52,0.46,0.43,   MAT_METAL);
+    make_node(C_R_CUFF,   "r_cuff",     0,0,0,        SHAPE_BOX,      0,-0.8,0,    0.5,1.6,0.5, 0.52,0.46,0.43,   MAT_METAL);
+
+    /* Socks and shoes */
+    make_node(C_L_SOCK,   "l_sock",     0,0,0,        SHAPE_BOX,      0,-1.6,0,    0.7,0.8,0.7, 0.95,0.95,0.97,   MAT_DIFFUSE);
+    make_node(C_L_SHOE,   "l_shoe",     0,0,0,        SHAPE_BOX,      0,-0.2,0.25, 0.8,0.4,1.3, 0.3,0.2,0.15,     MAT_PLASTIC);
+    make_node(C_R_SOCK,   "r_sock",     0,0,0,        SHAPE_BOX,      0,-1.6,0,    0.7,0.8,0.7, 0.95,0.95,0.97,   MAT_DIFFUSE);
+    make_node(C_R_SHOE,   "r_shoe",     0,0,0,        SHAPE_BOX,      0,-0.2,0.25, 0.8,0.4,1.3, 0.3,0.2,0.15,     MAT_PLASTIC);
+    /* Lights */
+
+    make_node(SUN, "sun",
+          0,0,0,
+          SHAPE_SPHERE,
+          0,0,0,
+          2.0,0,0,
+          1.0,1.0,1.0,
+          MAT_EMISSION, &sun);
+
+make_node(POINT_LIGHT, "point_light",
+          25,12,45,
+          SHAPE_SPHERE,
+          0,0,0,
+          0.5,0,0,
+          1.0,1.0,1.0,
+          MAT_EMISSION, &point_light);
+
+make_node(HEAD_LIGHT, "head_light",
+          0,0.45,0.7,
+          SHAPE_SPHERE,
+          0,0,0,
+          0.15,0,0,
+          1.0,1.0,0.8,
+          MAT_EMISSION, &head_light);
     for(int i=FLOOR;i<=ROBOT;i++) {
         parts[WORLD].child.push_back(&parts[i]);
     }
+    parts[WORLD].child.push_back(&parts[SUN]);
+    parts[WORLD].child.push_back(&parts[POINT_LIGHT]);
     parts[AXES].child.push_back(&parts[AXIS_X]);
     parts[AXES].child.push_back(&parts[AXIS_Y]);
     parts[AXES].child.push_back(&parts[AXIS_Z]);
@@ -245,6 +392,7 @@ void build_things() {
     parts[NECK].child.push_back(&parts[C_COLLAR]);
     parts[HEAD].child.push_back(&parts[C_HAIR]);
     parts[HEAD].child.push_back(&parts[C_HAIR_BACK]);
+    parts[HEAD].child.push_back(&parts[HEAD_LIGHT]);
     parts[TORSO].child.push_back(&parts[C_HAIR_LONG]);
     parts[L_SHOULDER].child.push_back(&parts[C_L_SLEEVE]);
     parts[L_ELBOW].child.push_back(&parts[C_L_CUFF]);
@@ -276,12 +424,100 @@ void build_things() {
     set_dof(R_KNEE,    0,   0.0,140.0,0.0);
     set_dof(R_FOOT,    0, -60.0, 60.0,0.0);
 }
-void setup_light() {
-    glEnable(GL_LIGHT0);
-    glLightfv(GL_LIGHT0, GL_POSITION, lt_pos);
-    glLightfv(GL_LIGHT0, GL_DIFFUSE, lt_diffuse);
-    glLightfv(GL_LIGHT0, GL_SPECULAR, lt_specular);
-    glLightModelfv(GL_LIGHT_MODEL_AMBIENT, global_ambient);
+void transform_node(Node *n) {
+    glTranslatef(n->joint_pos[0],n->joint_pos[1],n->joint_pos[2]);
+    glRotatef(n->rot[1].cur,0.0,1.0,0.0);
+    glRotatef(n->rot[0].cur,1.0,0.0,0.0);
+    glRotatef(n->rot[2].cur,0.0,0.0,1.0);
+}
+void setup_light(Light *light) {
+    GLenum id = light->id;
+    if(!light->enabled) {
+        glDisable(id);
+        return;
+    }
+    glEnable(id);
+
+    float ambient[4]  = {0,0,0,1};
+    float diffuse[4]  = {0,0,0,1};
+    float specular[4] = {0,0,0,1};
+
+    light->get_color(diffuse);
+
+    for(int i=0;i<3;i++) {
+        ambient[i] = light->ambient[i] * light->intensity;
+        specular[i] = light->specular[i] * light->intensity;
+    }
+
+    glLightfv(id, GL_AMBIENT, ambient);
+    glLightfv(id, GL_DIFFUSE, diffuse);
+    glLightfv(id, GL_SPECULAR, specular);
+
+    float pos[4] = {0,0,0,1};
+
+    glLightf(id, GL_SPOT_CUTOFF, 180.0f);
+
+    switch(light->type) {
+        case LIGHT_DIRECTIONAL:
+            pos[0] = -light->direction[0];
+            pos[1] = -light->direction[1];
+            pos[2] = -light->direction[2];
+            pos[3] = 0.0f;
+            glLightfv(id, GL_POSITION, pos);
+            break;
+        case LIGHT_POINT:
+            glLightfv(id, GL_POSITION, pos);
+            break;
+        case LIGHT_SPOT:
+            glLightfv(id, GL_POSITION, pos);
+            glLightfv(id, GL_SPOT_DIRECTION, light->direction);
+            glLightf(id, GL_SPOT_CUTOFF, light->cutoff);
+            glLightf(id, GL_SPOT_EXPONENT, light->exponent);
+            break;
+    }
+
+    glLightf(id, GL_CONSTANT_ATTENUATION, light->constant);
+    glLightf(id, GL_LINEAR_ATTENUATION, light->linear);
+    glLightf(id, GL_QUADRATIC_ATTENUATION, light->quadratic);
+}
+void setup_lights(Node *n) {
+    glPushMatrix();
+
+    transform_node(n);
+
+    if(n->light != nullptr) {
+        setup_light(n->light);
+    }
+
+    for(Node *child : n->child) {
+        setup_lights(child);
+    }
+
+    glPopMatrix();
+}
+void init_lights() {
+    sun.id = GL_LIGHT1;
+    sun.type = LIGHT_DIRECTIONAL;
+    sun.intensity = 0.9f;
+
+    point_light.id = GL_LIGHT0;
+    point_light.type = LIGHT_POINT;
+    point_light.intensity = 0.5f;
+
+    head_light.id = GL_LIGHT2;
+    head_light.type = LIGHT_SPOT;
+
+    head_light.direction[0] = 0.0f;
+    head_light.direction[1] = -1.0f;
+    head_light.direction[2] = 1.0f;
+
+    head_light.diffuse[0] = 1.0f;
+    head_light.diffuse[1] = 1.0f;
+    head_light.diffuse[2] = 0.8f;
+
+    head_light.intensity = 3.0f;
+    head_light.cutoff = 20.0f;
+    head_light.exponent = 12.0f;
 }
 void  myinit() {
     glClearColor(0.0,0.0,0.0,1.0);
@@ -301,9 +537,31 @@ void  myinit() {
     glEnable(GL_LIGHTING);
     glEnable(GL_NORMALIZE);
 	glShadeModel(GL_SMOOTH);
-    setup_light();
+    glLightModeli(GL_LIGHT_MODEL_LOCAL_VIEWER, GL_TRUE);
+    glLightModelfv(GL_LIGHT_MODEL_AMBIENT, global_ambient);
 }
+void draw_face(const float *a, const float *b,
+               const float *d, int count) {
+    for(int i=0;i<count;i++) {
+        glBegin(GL_QUAD_STRIP);
+        for(int j=0;j<=count;j++) {
+            for(int k=0;k<2;k++) {
+                float p[3];
+                float u = float(i+k)/count;
+                float v = float(j)/count;
 
+                for(int t=0;t<3;t++) {
+                    p[t] = a[t]
+                         + u*(b[t]-a[t])
+                         + v*(d[t]-a[t]);
+                }
+                glVertex3fv(p);
+            }
+        }
+
+        glEnd();
+    }
+}
 void draw_shape(Node *n) {
     static const float  points[][3] = {{-0.5,-0.5,-0.5},{0.5 ,-0.5,-0.5},
                                        {0.5 ,0.5 ,-0.5},{-0.5,0.5 ,-0.5},
@@ -312,30 +570,18 @@ void draw_shape(Node *n) {
     static const int    face[][4] = {{0,3,2,1},{0,1,5,4},{1,2,6,5},
                                      {4,5,6,7},{2,3,7,6},{0,4,7,3}};
     static const float  shade[6] = {0.6,0.8,0.7,1.0,0.9,0.7};
-    float material[] = {
-        n->color[0],
-        n->color[1],
-        n->color[2],
-        1.0
-    };
-    glMaterialfv(GL_FRONT, GL_AMBIENT_AND_DIFFUSE, material);
-    glMaterialfv(GL_FRONT, GL_SPECULAR, mat_specular);
-    glMaterialf(GL_FRONT, GL_SHININESS, mat_shininess);
+    setup_material(n);
     glPushMatrix();
     glTranslatef(n->shape_off[0],n->shape_off[1],
                  n->shape_off[2]);
     if(n->shape==SHAPE_BOX) {
         glScalef(n->size[0],n->size[1],n->size[2]);
         for(int i=0;i<6;i++) {
-            glColor3f(n->color[0]*shade[i],n->color[1]*shade[i]
-                ,n->color[2]*shade[i]);
             glNormal3fv(normals[i]);
-            glBegin(GL_POLYGON);
-                glVertex3fv(points[face[i][0]]);
-                glVertex3fv(points[face[i][1]]);
-                glVertex3fv(points[face[i][2]]);
-                glVertex3fv(points[face[i][3]]);
-            glEnd();
+
+            int count = (n==&parts[FLOOR] && i==4) ? 150 : 8;
+
+            draw_face(points[face[i][0]], points[face[i][1]], points[face[i][3]], count);
         }
     } else if(n->shape==SHAPE_SPHERE) {
         glColor3fv(n->color);
@@ -355,11 +601,7 @@ void draw_shape(Node *n) {
 
 void draw_node(Node *n) {
     glPushMatrix();
-    glTranslatef(n->joint_pos[0],n->joint_pos[1],n->joint_pos[2]);
-    glRotatef(n->rot[1].cur,0.0,1.0,0.0);
-    glRotatef(n->rot[0].cur,1.0,0.0,0.0);
-    glRotatef(n->rot[2].cur,0.0,0.0,1.0);
-
+    transform_node(n);
     draw_shape(n);
 
     for(int i=0;i<(int)n->child.size();i++) {
@@ -495,7 +737,12 @@ void my_timer(int value) {
         fall_speed = 0.0;
     }
     approach(&jump_amp,position[1]>ground+0.01 ? 1.0 : 0.0,0.08);
+    if(sun_auto) {
+        sun_angle += 0.1f;
 
+        if(sun_angle >= 360)
+            sun_angle -= 360;
+    }
     update_pose();
     glutPostRedisplay();
     glutTimerFunc(16,my_timer,0);
@@ -646,14 +893,42 @@ void draw_viewport(int x, int vx, int vy, int vw, int vh)
     glViewport(vx, vy, vw, vh);
     make_view(x);
     make_projection(x);
+    setup_lights(&parts[WORLD]);
     draw_node(&parts[WORLD]);
     if(x!=4){
         make_view(x);
         draw_view();
     }
 }
+void update_sun() {
+    float rad = sun_angle * PI / 180.0;
+    float x = cos(rad);
+    float y = sin(rad);
 
+    parts[SUN].joint_pos[0] = 25 + sun_radius * x;
+    parts[SUN].joint_pos[1] = sun_radius * y;
+    parts[SUN].joint_pos[2] = 25;
+    sun.direction[0] = -x;
+    sun.direction[1] = -y;
+    sun.direction[2] = 0;
+    float h = std::max(0.0f, y);
+
+    if(sun.color_index == 0) {
+        sun.diffuse[0] = 1.0f;
+        sun.diffuse[1] = 0.3f + 0.7f*h;
+        sun.diffuse[2] = 0.1f + 0.9f*h;
+    }
+
+    sun.intensity = sun_power * h;
+
+    for(int i=0;i<3;i++) {
+        sun.specular[i] = sun.diffuse[i];
+    }
+
+    parts[SUN].shape = (y >= 0) ? SHAPE_SPHERE : SHAPE_NONE;
+}
 void display() {
+    update_sun();
     int w2 = width/2, h2 = height/2;
     glClear(GL_COLOR_BUFFER_BIT| GL_DEPTH_BUFFER_BIT);
     if(style==0){
@@ -689,6 +964,7 @@ void cam_rotate(int a, int b, int dir) {
         u[b][i] = tb;
     }
 }
+
 int camera_key(unsigned char key) {
     if(key=='z') {             /* roll */
         cam_rotate(0, 1, 1);
@@ -731,6 +1007,68 @@ int camera_key(unsigned char key) {
     return 1;
 }
 
+
+int light_key(unsigned char key) {
+    if(key=='t') {
+        sun_angle += 5.0f;
+    } else if(key=='T') {
+        sun_angle -= 5.0f;
+    } else if(key=='y') {
+        sun_auto = !sun_auto;
+    } else if(key=='p') {
+        head_light.enabled = !head_light.enabled;
+    } else if(key=='[') {
+        point_light.intensity -= 0.1f;
+        if(point_light.intensity < 0)
+            point_light.intensity = 0;
+    } else if(key==']') {
+        point_light.intensity += 0.1f;
+    } else if(key=='i') {
+        point_light.enabled = !point_light.enabled;
+    } else if(key=='o') {
+        point_light.next_color();
+    } else if(key=='h') {
+        head_light.direction[0] += 0.1f;
+    } else if(key=='H') {
+        head_light.direction[0] -= 0.1f;
+    } else if(key=='k') {
+        head_light.direction[1] += 0.1f;
+    } else if(key=='K') {
+        head_light.direction[1] -= 0.1f;
+    } else if(key=='8') {
+        head_light.cutoff =
+            std::max(0.0f, head_light.cutoff-2.0f);
+    } else if(key=='9') {
+        head_light.cutoff =
+            std::min(90.0f, head_light.cutoff+2.0f);
+    } else if(key=='/') {
+        head_light.exponent =
+            std::max(0.0f, head_light.exponent-2.0f);
+    } else if(key=='?') {
+        head_light.exponent =
+            std::min(128.0f, head_light.exponent+2.0f);
+    } else if(key=='.') {
+        head_light.intensity =
+            std::max(0.0f, head_light.intensity-0.2f);
+    } else if(key=='>') {
+        head_light.intensity += 0.2f;
+    } else if(key=='I') {
+        sun.enabled = !sun.enabled;
+    } else if(key=='O') {
+        sun.next_color();
+    } else if(key=='{') {
+        sun_power = std::max(0.0f, sun_power-0.1f);
+    } else if(key=='}') {
+        sun_power += 0.1f;
+    } else {
+        return 0;
+    }
+
+    if(sun_angle >= 360) sun_angle -= 360;
+    if(sun_angle < 0) sun_angle += 360;
+
+    return 1;
+}
 int robot_key(unsigned char key)
 {
     if(key=='w') {             /* walk forward */
@@ -766,14 +1104,6 @@ int robot_key(unsigned char key)
         }
     } else if(key=='e') {      /* pick up or put down the ball */
         grab_or_drop();
-    } else if(key=='h') {      /* left shoulder */
-        set_angle(L_SHOULDER,0,parts[L_SHOULDER].rot[0].cur-5.0);
-    } else if(key=='H') {
-        set_angle(L_SHOULDER,0,parts[L_SHOULDER].rot[0].cur+5.0);
-    } else if(key=='k') {      /* right shoulder */
-        set_angle(R_SHOULDER,0,parts[R_SHOULDER].rot[0].cur-5.0);
-    } else if(key=='K') {
-        set_angle(R_SHOULDER,0,parts[R_SHOULDER].rot[0].cur+5.0);
     } else if(key=='n') {      /* left hip */
         set_angle(L_HIP,0,parts[L_HIP].rot[0].cur-5.0);
     } else if(key=='N') {
@@ -823,13 +1153,14 @@ void my_quit(unsigned char key,int x,int y) {
     if(key=='Q'||key=='q') {
         exit(0);
     }
-    if(!camera_key(key)) {
-        robot_key(key);
+    if(!camera_key(key) && !robot_key(key)) {
+        light_key(key);
     }
     glutPostRedisplay();
 }
 
 int main(int argc,char **argv) {
+    init_lights();
     build_things();
     
     glutInit(&argc,argv);
